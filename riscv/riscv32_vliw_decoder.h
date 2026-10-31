@@ -37,7 +37,7 @@ namespace riscv {
 // packet. width[0] is unused. Counted when the packet runs, not when it is
 // decoded, so a cached packet still counts once per execution.
 struct StarbugPacketHistogram {
-  uint64_t width[5] = {};
+  uint64_t width[9] = {};
 };
 
 StarbugPacketHistogram StarbugExecutedPacketHistogram();

@@ -153,6 +153,7 @@ void RiscVTop::Initialize() {
   CHECK_OK(SetCsrCounter("instret", counter_num_instructions_));
   CHECK_OK(SetCsrCounter("cycle", counter_num_cycles_));
   CHECK_OK(SetCsrCounter("time", counter_num_cycles_));
+  state_->set_on_bank_stall([this]() { counter_num_cycles_.Increment(1); });
 
   // Set up break and action points.
   rv_action_point_memory_interface_ = new RiscVActionPointMemoryInterface(

@@ -44,17 +44,82 @@ StarbugPacketHistogram &ExecutedPackets() {
   return histogram;
 }
 
-// creg 0, z 0 is unconditional. creg 1..7 selects x9..x15. z 0 tests nonzero
-// and z 1 tests zero. creg 0, z 1 is the reserved encoding and does not fire.
-bool PredicateFires(RiscVState *state, uint32_t nibble) {
-  const unsigned creg = (nibble >> 1) & 0x7;
-  const bool test_zero = (nibble & 0x1) != 0;
-  if (creg == 0)
-    return !test_zero;
+// creg 0 is unconditional. creg 1..7 selects x9..x15. The register is sampled
+// once; each lane then applies its own sense bit.
+uint32_t PredicateValue(RiscVState *state, unsigned creg) {
   auto *reg =
       state->GetRegister<RV32Register>(absl::StrCat("x", 8 + creg)).first;
-  const uint32_t value = reg->data_buffer()->Get<uint32_t>(0);
-  return test_zero ? value == 0 : value != 0;
+  return reg->data_buffer()->Get<uint32_t>(0);
+}
+
+uint32_t ReadX(RiscVState *state, unsigned regnum) {
+  if (regnum == 0) return 0;
+  auto *reg =
+      state->GetRegister<RV32Register>(absl::StrCat("x", regnum)).first;
+  return reg->data_buffer()->Get<uint32_t>(0);
+}
+
+// A word load or store in this lane. The address is base + displacement,
+// taken from the register file at the start of the packet.
+struct PacketMemOp {
+  bool is_mem = false;
+  unsigned base = 0;
+  int32_t disp = 0;
+};
+
+PacketMemOp DecodePacketMemOp(uint32_t word) {
+  PacketMemOp op;
+  if ((word & 0x3) != 0x3) {
+    const unsigned quadrant = word & 0x3;
+    const unsigned funct3 = (word >> 13) & 0x7;
+    // C.LW and C.SW. The immediate is a word offset in bits [6:2].
+    if (quadrant == 0x0 && (funct3 == 0x2 || funct3 == 0x6)) {
+      const unsigned imm = ((word & (1u << 5)) ? 1u << 6 : 0) |
+                           (((word >> 10) & 0x7) << 3) |
+                           (((word >> 6) & 0x1) << 2);
+      op.is_mem = true;
+      op.base = 8 + ((word >> 7) & 0x7);
+      op.disp = static_cast<int32_t>(imm);
+      return op;
+    }
+    // C.LWSP. Base is sp. rd == 0 is not this instruction.
+    if (quadrant == 0x2 && funct3 == 0x2 && ((word >> 7) & 0x1f) != 0) {
+      const unsigned imm = (((word >> 2) & 0x3) << 6) |
+                           (((word >> 12) & 0x1) << 5) |
+                           (((word >> 4) & 0x7) << 2);
+      op.is_mem = true;
+      op.base = 2;
+      op.disp = static_cast<int32_t>(imm);
+      return op;
+    }
+    // C.SWSP. Base is sp.
+    if (quadrant == 0x2 && funct3 == 0x6) {
+      const unsigned imm = (((word >> 7) & 0x3) << 6) | (((word >> 9) & 0xf) << 2);
+      op.is_mem = true;
+      op.base = 2;
+      op.disp = static_cast<int32_t>(imm);
+      return op;
+    }
+    return op;
+  }
+  const unsigned opcode = word & 0x7f;
+  const unsigned funct3 = (word >> 12) & 0x7;
+  if (funct3 != 0x2) return op;
+  const unsigned rs1 = (word >> 15) & 0x1f;
+  if (opcode == 0x03) {
+    op.is_mem = true;
+    op.base = rs1;
+    op.disp = static_cast<int32_t>(word) >> 20;
+    return op;
+  }
+  if (opcode == 0x23) {
+    const uint32_t imm12 = ((word >> 25) << 5) | ((word >> 7) & 0x1f);
+    op.is_mem = true;
+    op.base = rs1;
+    op.disp = static_cast<int32_t>(imm12 << 20) >> 20;
+    return op;
+  }
+  return op;
 }
 
 }  // namespace
@@ -94,20 +159,19 @@ generic::Instruction* RiscV32Decoder::DecodeInstruction(uint64_t address) {
 
 generic::Instruction* RiscV32Decoder::DecodeExecutePacket(uint64_t address,
                                                           uint32_t iword) {
-  // Nibbles are in C6x order: bits 31:28, 27:24, 23:20, 19:16.
-  const std::array<uint32_t, 4> preds = {(iword >> 28) & 0xf, (iword >> 24) & 0xf,
-                                          (iword >> 20) & 0xf, (iword >> 16) & 0xf};
-  // p0 is bit 15, p1 bit 14, p2 bit 13. An operation is in the packet only
-  // while the parallel bits form a prefix, so parallel 7/6/4/0 is 4/3/2/1 ops.
-  const unsigned parallel = (iword >> 13) & 0x7;
-  unsigned nops = 1;
-  if ((parallel & 0x4) != 0) {
-    nops = 2;
-    if ((parallel & 0x2) != 0) {
-      nops = 3;
-      if ((parallel & 0x1) != 0)
-        nops = 4;
-    }
+  // creg is bits [31:29]. Sense is bits [28:21], bit 28 for lane 0. The lane
+  // mask is bits [15:8], bit 15 for lane 0. Instructions follow in lane order,
+  // one per set mask bit, so a hole does not consume an instruction word.
+  const unsigned creg = (iword >> 29) & 0x7;
+  const unsigned sense = (iword >> 21) & 0xff;
+  const unsigned mask = (iword >> 8) & 0xff;
+  std::array<bool, 8> test_zero = {};
+  unsigned nops = 0;
+  for (int bit = 7; bit >= 0; --bit) {
+    if ((mask & (1u << bit)) == 0)
+      continue;
+    test_zero[nops] = (sense & (1u << bit)) != 0;
+    ++nops;
   }
 
   auto *packet = new generic::Instruction(0, state_);
@@ -117,10 +181,13 @@ generic::Instruction* RiscV32Decoder::DecodeExecutePacket(uint64_t address,
 
   uint64_t offset = 4;
   unsigned appended = 0;
-  for (unsigned i = 0; i < nops; ++i) {
+  std::array<PacketMemOp, 8> mems = {};
+  for (unsigned i = 0; i < nops && i < 8; ++i) {
     generic::Instruction *child =
         DecodeInstructionAt(address + offset, /*allow_packet=*/false);
     packet->AppendChild(child);
+    if (child->size() != 0)
+      mems[appended] = DecodePacketMemOp(inst_db_->Get<uint32_t>(0));
     ++appended;
     if (child->size() == 0)
       break;
@@ -130,15 +197,31 @@ generic::Instruction* RiscV32Decoder::DecodeExecutePacket(uint64_t address,
 
   RiscVState *state = state_;
   packet->set_semantic_function(
-      [preds, appended, state](generic::Instruction *inst) {
+      [creg, test_zero, appended, mems, state](generic::Instruction *inst) {
         // Every operation reads its sources, including the predicate, at the
         // start of the cycle. A predicate that fails writes nothing. The
         // header and its operations are one fetch, so the top of the simulator
-        // charges one cycle for the packet.
-        bool fire[4] = {false, false, false, false};
-        for (unsigned i = 0; i < appended && i < 4; ++i)
-          fire[i] = PredicateFires(state, preds[i]);
-        if (appended >= 1 && appended <= 4)
+        // charges one cycle for the packet. A second memory operation on the
+        // same bank costs one more cycle.
+        const bool unconditional = creg == 0;
+        const uint32_t pred =
+            unconditional ? 0 : PredicateValue(state, creg);
+        bool fire[8] = {};
+        for (unsigned i = 0; i < appended && i < 8; ++i) {
+          if (unconditional)
+            fire[i] = true;
+          else
+            fire[i] = test_zero[i] ? pred == 0 : pred != 0;
+        }
+        unsigned bank_count[2] = {};
+        for (unsigned i = 0; i < appended && i < 8; ++i) {
+          if (!fire[i] || !mems[i].is_mem) continue;
+          const uint32_t addr =
+              ReadX(state, mems[i].base) + static_cast<uint32_t>(mems[i].disp);
+          bank_count[(addr >> 2) & 1]++;
+        }
+        if (bank_count[0] >= 2 || bank_count[1] >= 2) state->NoteBankStall();
+        if (appended >= 1 && appended <= 8)
           ExecutedPackets().width[appended]++;
         generic::Instruction *child = inst->child();
         unsigned i = 0;

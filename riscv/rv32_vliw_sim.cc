@@ -512,7 +512,9 @@ int main(int argc, char** argv) {
         mpact::sim::riscv::StarbugExecutedPacketHistogram();
     std::cerr << "Packet width histogram = 1:" << packets.width[1]
               << ";2:" << packets.width[2] << ";3:" << packets.width[3]
-              << ";4:" << packets.width[4] << "\n";
+              << ";4:" << packets.width[4] << ";5:" << packets.width[5]
+              << ";6:" << packets.width[6] << ";7:" << packets.width[7]
+              << ";8:" << packets.width[8] << "\n";
   }
 
   // Export counters.

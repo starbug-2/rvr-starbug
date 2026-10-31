@@ -323,6 +323,15 @@ class RiscVState : public ArchState {
     on_cease_ = std::move(callback);
   }
 
+  // One extra cycle when a packet issues two memory operations to the same
+  // bank. The simulator top installs this so the increment hits the cycle CSR.
+  void set_on_bank_stall(absl::AnyInvocable<void()> callback) {
+    on_bank_stall_ = std::move(callback);
+  }
+  void NoteBankStall() {
+    if (on_bank_stall_) on_bank_stall_();
+  }
+
   void set_on_trap(
       absl::AnyInvocable<bool(bool /*is_interrupt*/, uint64_t /*trap_value*/,
                               uint64_t /*exception_code*/, uint64_t /*epc*/,
@@ -403,6 +412,7 @@ class RiscVState : public ArchState {
       on_trap_;
   absl::AnyInvocable<bool(const Instruction*)> on_wfi_;
   absl::AnyInvocable<bool(const Instruction*)> on_cease_;
+  absl::AnyInvocable<void()> on_bank_stall_;
   std::vector<RiscVCsrInterface*> csr_vec_;
   // For interrupt handling.
   bool is_interrupt_available_ = false;
