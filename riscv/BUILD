@@ -1130,6 +1130,7 @@ cc_library(
     ],
     copts = ["-O3"],
     deps = [
+        ":riscv32_vliw_decoder",
         ":riscv_action_point_memory_interface",
         ":riscv_debug_interface",
         ":riscv_fp_state",

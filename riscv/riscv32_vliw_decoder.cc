@@ -44,6 +44,30 @@ StarbugPacketHistogram &ExecutedPackets() {
   return histogram;
 }
 
+StarbugExecStats &ExecutionStats() {
+  static StarbugExecStats stats;
+  return stats;
+}
+
+bool IsFDiv(int opcode) {
+  return opcode == *isa32::OpcodeEnum::kFdivS ||
+         opcode == *isa32::OpcodeEnum::kFdivD;
+}
+
+bool IsFSqrt(int opcode) {
+  return opcode == *isa32::OpcodeEnum::kFsqrtS ||
+         opcode == *isa32::OpcodeEnum::kFsqrtD;
+}
+
+void NoteScalarOp(int opcode) {
+  StarbugExecStats &stats = ExecutionStats();
+  stats.scalar_ops++;
+  if (IsFDiv(opcode))
+    stats.fdiv_ops++;
+  else if (IsFSqrt(opcode))
+    stats.fsqrt_ops++;
+}
+
 // creg 0 is unconditional. creg 1..7 selects x9..x15. The register is sampled
 // once; each lane then applies its own sense bit.
 uint32_t PredicateValue(RiscVState *state, unsigned creg) {
@@ -126,6 +150,24 @@ PacketMemOp DecodePacketMemOp(uint32_t word) {
 
 StarbugPacketHistogram StarbugExecutedPacketHistogram() {
   return ExecutedPackets();
+}
+
+StarbugExecStats StarbugExecutionStats() { return ExecutionStats(); }
+
+void StarbugNoteTopLevelIssue(const generic::Instruction *inst) {
+  if (inst == nullptr) return;
+  // The packet semantic already counted fired lanes, divider ops, and the
+  // bank stall. The header itself is not an operation.
+  if (inst->AsString() == "sb2.header") return;
+  // A c.li bundle executes its children inside the hint. Count those
+  // children. A child that is itself a packet was counted when it ran.
+  if (inst->opcode() == *isa32::OpcodeEnum::kCliHint) {
+    for (generic::Instruction *child = inst->child(); child != nullptr;
+         child = child->next())
+      StarbugNoteTopLevelIssue(child);
+    return;
+  }
+  NoteScalarOp(inst->opcode());
 }
 
 RiscV32Decoder::RiscV32Decoder(RiscVState* state, util::MemoryInterface* memory)
@@ -220,17 +262,30 @@ generic::Instruction* RiscV32Decoder::DecodeExecutePacket(uint64_t address,
               ReadX(state, mems[i].base) + static_cast<uint32_t>(mems[i].disp);
           bank_count[(addr >> 2) & 1]++;
         }
-        if (bank_count[0] >= 2 || bank_count[1] >= 2) state->NoteBankStall();
+        if (bank_count[0] >= 2 || bank_count[1] >= 2) {
+          state->NoteBankStall();
+          ExecutionStats().bank_stalls++;
+        }
         if (appended >= 1 && appended <= 8)
           ExecutedPackets().width[appended]++;
         generic::Instruction *child = inst->child();
         unsigned i = 0;
+        unsigned fired = 0;
         while (child != nullptr && i < appended) {
-          if (fire[i])
+          if (fire[i]) {
+            const int opcode = child->opcode();
+            if (IsFDiv(opcode))
+              ExecutionStats().fdiv_ops++;
+            else if (IsFSqrt(opcode))
+              ExecutionStats().fsqrt_ops++;
             child->Execute();
+            ++fired;
+          }
           child = child->next();
           ++i;
         }
+        ExecutionStats().fired_lanes += fired;
+        ExecutionStats().packets++;
       });
   return packet;
 }

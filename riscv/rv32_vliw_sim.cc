@@ -515,6 +515,22 @@ int main(int argc, char** argv) {
               << ";4:" << packets.width[4] << ";5:" << packets.width[5]
               << ";6:" << packets.width[6] << ";7:" << packets.width[7]
               << ";8:" << packets.width[8] << "\n";
+    const mpact::sim::riscv::StarbugExecStats exec =
+        mpact::sim::riscv::StarbugExecutionStats();
+    const uint64_t ops = exec.scalar_ops + exec.fired_lanes;
+    const double cycles_d =
+        cycles.ok() ? static_cast<double>(*cycles) : 0.0;
+    const double ipc = cycles_d > 0.0 ? static_cast<double>(ops) / cycles_d : 0.0;
+    const double occupancy =
+        exec.packets > 0
+            ? static_cast<double>(exec.fired_lanes) / static_cast<double>(exec.packets)
+            : 0.0;
+    std::cerr << absl::StrFormat(
+        "b20 ops=%d ipc=%.6f packet_occupancy=%.6f "
+        "packet_occupancy_frac=%.6f bank_stall_cycles=%d fdiv_ops=%d "
+        "fsqrt_ops=%d\n",
+        ops, ipc, occupancy, occupancy / 8.0, exec.bank_stalls, exec.fdiv_ops,
+        exec.fsqrt_ops);
   }
 
   // Export counters.

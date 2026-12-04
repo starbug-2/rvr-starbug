@@ -40,7 +40,26 @@ struct StarbugPacketHistogram {
   uint64_t width[9] = {};
 };
 
+// Dynamic counts for the B20 report. Divider ops are counted, but this
+// simulator does not add fdiv/fsqrt stall cycles, so those stay at zero.
+// scalar_ops is every executed operation that is not a fired packet lane:
+// a scalar issue, or a lane of a legacy c.li bundle.
+struct StarbugExecStats {
+  uint64_t scalar_ops = 0;
+  uint64_t fired_lanes = 0;
+  uint64_t packets = 0;
+  uint64_t bank_stalls = 0;
+  uint64_t fdiv_ops = 0;
+  uint64_t fsqrt_ops = 0;
+};
+
 StarbugPacketHistogram StarbugExecutedPacketHistogram();
+StarbugExecStats StarbugExecutionStats();
+
+// Called once per top-level issue, after the instruction has executed.
+// A custom-0 packet is ignored here; its fired lanes were counted inside
+// the packet semantic.
+void StarbugNoteTopLevelIssue(const generic::Instruction *inst);
 
 using ::mpact::sim::generic::operator*;  // NOLINT: clang-tidy false positive.
 

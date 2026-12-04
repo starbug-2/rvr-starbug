@@ -49,6 +49,7 @@
 // Uncomment if using resource checks below.
 // #include "mpact/sim/generic/resource_operand_interface.h"
 #include "mpact/sim/generic/type_helpers.h"
+#include "riscv/riscv32_vliw_decoder.h"
 #include "mpact/sim/util/memory/cache.h"
 #include "mpact/sim/util/memory/memory_interface.h"
 #include "mpact/sim/util/memory/memory_watcher.h"
@@ -76,6 +77,7 @@ static inline bool ExecuteInstruction(Instruction* inst) {
   }
   */
   inst->Execute(nullptr);
+  StarbugNoteTopLevelIssue(inst);
   // Comment out instruction logging during execution.
   // LOG(INFO) << "[" << std::hex << inst->address() << "] " <<
   // inst->AsString();
